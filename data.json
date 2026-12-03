@@ -2588,10 +2588,45 @@
       "productId": "881424",
       "date": "2026-12-02",
       "price": 46000
+    },
+    {
+      "productId": "687430",
+      "date": "2026-12-03",
+      "price": 16400
+    },
+    {
+      "productId": "762693",
+      "date": "2026-12-03",
+      "price": 7050
+    },
+    {
+      "productId": "806644",
+      "date": "2026-12-03",
+      "price": 6890
+    },
+    {
+      "productId": "846048",
+      "date": "2026-12-03",
+      "price": 6990
+    },
+    {
+      "productId": "881421",
+      "date": "2026-12-03",
+      "price": 17100
+    },
+    {
+      "productId": "881423",
+      "date": "2026-12-03",
+      "price": 10800
+    },
+    {
+      "productId": "881424",
+      "date": "2026-12-03",
+      "price": 47000
     }
   ],
   "status": {
-    "checkedAt": "2026-12-02T08:53:50.643Z",
+    "checkedAt": "2026-12-03T11:25:35.489Z",
     "successCount": 7,
     "totalCount": 7,
     "ok": true,
