@@ -1,5 +1,5 @@
 (() => {
-  const API = 'https://pcg-auth-api.REPLACE-WORKER-SUBDOMAIN.workers.dev';
+  const API = 'https://pcg-auth-api.elite-hecuorx.workers.dev';
   const $ = s => document.querySelector(s);
   const lock = $('#pcgAuthLock'), form = $('#pcgAuthForm'), msg = $('#pcgAuthMsg');
   const idInput = $('#pcgAuthId'), codeInput = $('#pcgAuthCode');
