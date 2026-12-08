@@ -5,7 +5,6 @@ on:
     paths:
       - '.github/workflows/daily-price.yml'
       - 'update-prices.js'
-      - 'data.json'
       - 'notify-discord.js'
       - 'system-check.js'
       - 'package.json'
@@ -14,7 +13,7 @@ on:
     - cron: '10 * * * *'
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
   pages: write
   id-token: write
 concurrency:
@@ -31,93 +30,49 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Start diagnostic log
-        run: |
-          echo "PCG Market Checker diagnostic log" > market-update.log
-          echo "JST: $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M:%S')" >> market-update.log
-          echo "Run: $GITHUB_RUN_ID / Attempt: $GITHUB_RUN_ATTEMPT" >> market-update.log
       - name: Install dependencies
-        id: install
+        run: npm install --no-audit --no-fund
+      - name: Fetch private market data from D1
+        env:
+          PCG_API_URL: ${{ secrets.PCG_API_URL }}
+          PCG_INGEST_TOKEN: ${{ secrets.PCG_INGEST_TOKEN }}
         run: |
-          set -o pipefail
-          npm install --no-audit --no-fund 2>&1 | tee -a market-update.log
-      - name: Run 10-point system check
-        id: selftest
-        run: |
-          set -o pipefail
-          node system-check.js 2>&1 | tee -a market-update.log
+          test -n "$PCG_API_URL" && test -n "$PCG_INGEST_TOKEN"
+          curl --fail --silent --show-error -H "Authorization: Bearer $PCG_INGEST_TOKEN" "$PCG_API_URL/internal/data" -o data.json
+          node -e "const d=require('./data.json');if(!Array.isArray(d.products)||!Array.isArray(d.history))throw Error('Invalid D1 payload');console.log('D1 data loaded:',d.products.length,'products')"
+      - name: Run system check
+        run: node system-check.js
       - name: Update prices
         id: scrape
-        continue-on-error: true
+        run: node update-prices.js
+      - name: Validate data
         run: |
-          set -o pipefail
-          echo "=== Price scrape ===" | tee -a market-update.log
-          node update-prices.js 2>&1 | tee -a market-update.log
-      - name: Validate generated data
-        id: validate
-        if: always()
+          node -e "const d=require('./data.json');if(!Array.isArray(d.products)||!d.products.length||!Array.isArray(d.history)||!d.status||typeof d.status.ok!=='boolean')throw Error('Invalid market data');const s=new Set();for(const h of d.history){const k=h.productId+'|'+h.date;if(s.has(k))throw Error('duplicate '+k);s.add(k);if(!Number.isFinite(h.price)||h.price<=0)throw Error('invalid price '+k)};console.log('Validation PASS')"
+      - name: Save private market data to D1
+        env:
+          PCG_API_URL: ${{ secrets.PCG_API_URL }}
+          PCG_INGEST_TOKEN: ${{ secrets.PCG_INGEST_TOKEN }}
         run: |
-          node -e "const fs=require('fs');const d=JSON.parse(fs.readFileSync('data.json','utf8'));if(!Array.isArray(d.products)||!d.products.length)throw Error('products missing');if(!Array.isArray(d.history))throw Error('history missing');if(!d.status||typeof d.status.ok!=='boolean')throw Error('status missing');if(d.status.totalCount!==d.products.length)throw Error('totalCount mismatch');const s=new Set();for(const h of d.history){const k=h.productId+'|'+h.date;if(s.has(k))throw Error('duplicate '+k);s.add(k);if(!Number.isFinite(h.price)||h.price<=0)throw Error('invalid price '+k)};console.log('data.json validation PASS')" 2>&1 | tee -a market-update.log
-      - name: Save updated prices
-        id: save
-        if: always() && steps.validate.outcome == 'success'
+          curl --fail --silent --show-error -X POST -H "Authorization: Bearer $PCG_INGEST_TOKEN" -H "Content-Type: application/json" --data-binary @data.json "$PCG_API_URL/internal/data"
+      - name: Build public site without private data
         run: |
-          exec > >(tee -a market-update.log) 2>&1
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data.json
-          if git diff --cached --quiet; then echo "No data changes to commit"; exit 0; fi
-          git commit -m "Update market prices $(TZ=Asia/Tokyo date +%F)"
-          for attempt in 1 2 3; do
-            git fetch origin main
-            if git rebase origin/main && git push origin HEAD:main; then echo "Push succeeded"; exit 0; fi
-            git rebase --abort 2>/dev/null || true
-            sleep $((attempt * 3))
-          done
-          exit 1
+          rm -rf dist
+          mkdir dist
+          rsync -a --exclude='.git' --exclude='.github' --exclude='data.json' --exclude='node_modules' --exclude='worker' --exclude='server.js' --exclude='update-prices.js' --exclude='system-check.js' --exclude='notify-discord.js' --exclude='package.json' --exclude='package-lock.json' --exclude='AUTH_SETUP.md' --exclude='market-update.log' --exclude='dist' ./ dist/
+          test ! -e dist/data.json
       - name: Configure Pages
-        id: configure_pages
-        if: always() && steps.scrape.outcome == 'success' && steps.validate.outcome == 'success' && steps.save.outcome == 'success'
         uses: actions/configure-pages@v5
       - name: Upload Pages site
-        id: upload_pages
-        if: always() && steps.configure_pages.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: '.'
+          path: dist
       - name: Deploy updated site
         id: deployment
-        if: always() && steps.upload_pages.outcome == 'success'
         uses: actions/deploy-pages@v4
-      - name: Finalize diagnostic log
-        if: always()
-        run: |
-          echo "Install: ${{ steps.install.outcome }}" >> market-update.log
-          echo "Self-test: ${{ steps.selftest.outcome }}" >> market-update.log
-          echo "Scrape: ${{ steps.scrape.outcome }}" >> market-update.log
-          echo "Validate: ${{ steps.validate.outcome }}" >> market-update.log
-          echo "Save: ${{ steps.save.outcome }}" >> market-update.log
-          echo "Pages deploy: ${{ steps.deployment.outcome }}" >> market-update.log
-      - name: Send detailed Discord notification
-        id: discord
+      - name: Send Discord notification
         if: always()
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           STEP_SCRAPE: ${{ steps.scrape.outcome }}
-          STEP_SAVE: ${{ steps.save.outcome }}
-          STEP_CONFIGURE_PAGES: ${{ steps.configure_pages.outcome }}
-          STEP_UPLOAD_PAGES: ${{ steps.upload_pages.outcome }}
           STEP_DEPLOYMENT: ${{ steps.deployment.outcome }}
-        run: |
-          set -o pipefail
-          node notify-discord.js 2>&1 | tee -a market-update.log
-      - name: Upload diagnostic log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: market-update-log-${{ github.run_id }}-${{ github.run_attempt }}
-          path: market-update.log
-          retention-days: 30
-      - name: Fail workflow if core processing failed
-        if: always() && (steps.install.outcome != 'success' || steps.selftest.outcome != 'success' || steps.scrape.outcome != 'success' || steps.validate.outcome != 'success' || steps.save.outcome != 'success' || steps.discord.outcome != 'success')
-        run: exit 1
+        run: node notify-discord.js
