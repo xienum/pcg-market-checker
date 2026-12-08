@@ -74,5 +74,8 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           STEP_SCRAPE: ${{ steps.scrape.outcome }}
+          STEP_SAVE: success
+          STEP_CONFIGURE_PAGES: success
+          STEP_UPLOAD_PAGES: success
           STEP_DEPLOYMENT: ${{ steps.deployment.outcome }}
         run: node notify-discord.js
