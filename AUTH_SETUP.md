@@ -5,8 +5,8 @@
 - セッション有効期間12時間。市場データはD1に保存し、認証済み /api/data から返します。
 
 ## Cloudflare設定
-1. D1 pcg-market-auth を作成し、worker/wrangler.jsonc の database_id を置換。
-2. cd worker && npx wrangler d1 migrations apply pcg-market-auth --remote
+1. D1 pcg-market-auth を作成し、auth-worker/wrangler.jsonc の database_id を置換。
+2. cd auth-worker && npx wrangler d1 migrations apply pcg-market-auth --remote
 3. Worker Secrets: DISCORD_WEBHOOK_URL, OTP_PEPPER, INGEST_TOKEN（十分に長いランダム値）。
 4. Worker Variable: ALLOWED_IDS（許可IDをカンマ区切り）。
 5. Workerをデプロイし、GitHub Actions Secretsに PCG_API_URL と PCG_INGEST_TOKEN を登録。
