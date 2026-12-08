@@ -4,8 +4,8 @@ const J=(x,s=200)=>new Response(JSON.stringify(x),{status:s,headers:H});
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
 const hash=async x=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(x)));
 const token=()=>{const b=new Uint8Array(32);crypto.getRandomValues(b);return [...b].map(x=>x.toString(16).padStart(2,'0')).join('')};
-const allowed=(e,id)=>(e.ALLOWED_IDS||'').split(/[\\s,;]+/).includes(id);
-const bearer=r=>(r.headers.get('Authorization')||'').replace(/^Bearer\\s+/i,'').trim();
+const allowed=(e,id)=>(e.ALLOWED_IDS||'').split(/[\s,;]+/).includes(id);
+const bearer=r=>(r.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'').trim();
 async function auth(r,e){const t=bearer(r);return t?e.DB.prepare('SELECT user_id FROM sessions WHERE token_hash=? AND expires_at>?').bind(await hash(t),Math.floor(Date.now()/1000)).first():null}
 async function send(e,id,code){if(!e.DISCORD_WEBHOOK_URL)throw Error();const r=await fetch(e.DISCORD_WEBHOOK_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:'PCG 相場チェッカー 認証コード\\nID: '+id+'\\nコード: '+code+'\\n有効期限: 5分・1回限り',allowed_mentions:{parse:[]}})});if(!r.ok)throw Error()}
 async function route(r,e){if(r.method==='OPTIONS')return new Response(null,{status:204,headers:H});const u=new URL(r.url),now=Math.floor(Date.now()/1000);
