@@ -9,6 +9,10 @@ on:
       - 'system-check.js'
       - 'package.json'
       - 'package-lock.json'
+      - 'index.html'
+      - 'app.js'
+      - 'auth.js'
+      - 'style.css'
   schedule:
     - cron: '10 * * * *'
   workflow_dispatch:
