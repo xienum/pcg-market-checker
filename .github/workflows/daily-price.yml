@@ -10,6 +10,8 @@ on:
       - 'system-check.js'
       - 'package.json'
       - 'package-lock.json'
+  schedule:
+    - cron: '10 * * * *' # every hour at :10 UTC (JST)
   workflow_dispatch:
     inputs:
       source:
@@ -45,7 +47,7 @@ jobs:
         run: |
           set -o pipefail
           npm install --no-audit --no-fund 2>&1 | tee -a market-update.log
-      - name: Run 10-point system check
+      - name: Run 12-point system check
         id: selftest
         run: |
           set -o pipefail
