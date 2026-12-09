@@ -13,8 +13,8 @@ Secret はリポジトリへ保存しないでください。
 
 ## Deploy
 
-Cloudflare Workers のプロジェクトとしてこの `cloudflare-scheduler` ディレクトリをデプロイします。
-Cron は UTC で `37 * * * *`、毎時37分に起動します。
+Cloudflare Workers のプロジェクトとしてこの `cloudflare-scheduler` ディレクトリをデプロイします。設定変更後は Worker の再デプロイが必要です。
+Cron は UTC で `10 * * * *`、毎時10分に起動します。
 
 `GET /health` で Worker の稼働確認ができます。
 `POST /trigger` は Authorization: Bearer <TRIGGER_SECRET> が必要です。

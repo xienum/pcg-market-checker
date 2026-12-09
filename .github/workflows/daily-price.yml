@@ -10,13 +10,16 @@ on:
       - 'system-check.js'
       - 'package.json'
       - 'package-lock.json'
-  schedule:
-    - cron: '10 * * * *'
   workflow_dispatch:
+    inputs:
+      source:
+        description: Update trigger source
+        required: false
+        default: manual
+        type: string
 permissions:
   contents: write
-  pages: write
-  id-token: write
+  actions: write
 concurrency:
   group: market-price-update
   cancel-in-progress: false
@@ -36,6 +39,7 @@ jobs:
           echo "PCG Market Checker diagnostic log" > market-update.log
           echo "JST: $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M:%S')" >> market-update.log
           echo "Run: $GITHUB_RUN_ID / Attempt: $GITHUB_RUN_ATTEMPT" >> market-update.log
+          echo "Source: ${{ inputs.source || github.event_name }}" >> market-update.log
       - name: Install dependencies
         id: install
         run: |
@@ -57,10 +61,32 @@ jobs:
         id: validate
         if: always()
         run: |
-          node -e "const fs=require('fs');const d=JSON.parse(fs.readFileSync('data.json','utf8'));if(!Array.isArray(d.products)||!d.products.length)throw Error('products missing');if(!Array.isArray(d.history))throw Error('history missing');if(!d.status||typeof d.status.ok!=='boolean')throw Error('status missing');if(d.status.totalCount!==d.products.length)throw Error('totalCount mismatch');const s=new Set();for(const h of d.history){const k=h.productId+'|'+h.date;if(s.has(k))throw Error('duplicate '+k);s.add(k);if(!Number.isFinite(h.price)||h.price<=0)throw Error('invalid price '+k)};console.log('data.json validation PASS')" 2>&1 | tee -a market-update.log
+          set -euo pipefail
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const d = JSON.parse(fs.readFileSync("data.json", "utf8"));
+            if (!Array.isArray(d.products) || d.products.length === 0) throw Error("products missing");
+            if (!Array.isArray(d.history)) throw Error("history missing");
+            if (!d.status || d.status.ok !== true) throw Error("price scrape status is not ok");
+            if (d.status.successCount !== d.products.length || d.status.totalCount !== d.products.length) throw Error("product success count mismatch");
+            if (!Array.isArray(d.status.failures) || d.status.failures.length !== 0) throw Error("price scrape failures exist");
+            if (!Number.isFinite(Date.parse(d.status.checkedAt))) throw Error("checkedAt invalid");
+            const ids = new Set(d.products.map(p => String(p.id)));
+            if (ids.size !== d.products.length) throw Error("duplicate product id");
+            const seen = new Set();
+            for (const h of d.history) {
+              const key = String(h.productId) + "|" + h.date;
+              if (!ids.has(String(h.productId))) throw Error("unknown product in history: " + key);
+              if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(h.date)) throw Error("invalid date: " + key);
+              if (seen.has(key)) throw Error("duplicate history row: " + key);
+              seen.add(key);
+              if (!Number.isFinite(h.price) || h.price <= 0) throw Error("invalid price: " + key);
+            }
+            console.log("data.json validation PASS: " + d.products.length + " products, " + d.history.length + " history rows");
+          ' 2>&1 | tee -a market-update.log
       - name: Save updated prices
         id: save
-        if: always() && steps.validate.outcome == 'success'
+        if: steps.scrape.outcome == 'success' && steps.validate.outcome == 'success'
         run: |
           exec > >(tee -a market-update.log) 2>&1
           git config user.name "github-actions[bot]"
@@ -75,20 +101,78 @@ jobs:
             sleep $((attempt * 3))
           done
           exit 1
-      - name: Configure Pages
-        id: configure_pages
+      - name: Sync data to Cloudflare D1
+        id: d1
         if: always() && steps.scrape.outcome == 'success' && steps.validate.outcome == 'success' && steps.save.outcome == 'success'
-        uses: actions/configure-pages@v5
-      - name: Upload Pages site
-        id: upload_pages
-        if: always() && steps.configure_pages.outcome == 'success'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: '.'
-      - name: Deploy updated site
+        env:
+          PCG_API_URL: ${{ secrets.PCG_API_URL }}
+          PCG_INGEST_TOKEN: ${{ secrets.PCG_INGEST_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${PCG_API_URL:?PCG_API_URL secret is missing}"
+          : "${PCG_INGEST_TOKEN:?PCG_INGEST_TOKEN secret is missing}"
+          API_URL="${PCG_API_URL%/}"
+          for attempt in 1 2 3; do
+            if response="$(curl --silent --show-error --fail-with-body --max-time 45 \
+              -X POST "${API_URL}/internal/data" \
+              -H "Authorization: Bearer ${PCG_INGEST_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --data-binary @data.json)"; then
+              if printf '%s' "$response" | node -e '
+                let s = "";
+                process.stdin.on("data", c => s += c);
+                process.stdin.on("end", () => {
+                  try {
+                    const result = JSON.parse(s);
+                    if (result.ok !== true) throw Error("API response did not contain ok=true");
+                    console.log("Cloudflare D1 sync confirmed");
+                  } catch (error) {
+                    console.error("Cloudflare D1 sync rejected: " + error.message);
+                    process.exit(1);
+                  }
+                });
+              '; then
+                exit 0
+              fi
+            else
+              echo "Cloudflare D1 POST attempt $attempt failed"
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 3)); fi
+          done
+          echo "Cloudflare D1 sync failed after 3 attempts"
+          exit 1
+      - name: Trigger and verify GitHub Pages deployment
         id: deployment
-        if: always() && steps.upload_pages.outcome == 'success'
-        uses: actions/deploy-pages@v4
+        if: always() && steps.scrape.outcome == 'success' && steps.validate.outcome == 'success' && steps.save.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          gh api --method POST repos/xienum/pcg-market-checker/actions/workflows/pages.yml/dispatches -f ref=main
+          echo "Pages deployment dispatch accepted"
+          for attempt in $(seq 1 90); do
+            RUN_JSON="$(gh api "repos/xienum/pcg-market-checker/actions/workflows/pages.yml/runs?branch=main&event=workflow_dispatch&per_page=20" | jq -c --arg sha "$HEAD_SHA" --arg since "$STARTED_AT" '[.workflow_runs[] | select(.head_sha == $sha and .created_at >= $since)] | sort_by(.created_at) | last // empty')"
+            if [ -n "$RUN_JSON" ] && [ "$RUN_JSON" != "null" ]; then
+              RUN_STATUS="$(printf '%s' "$RUN_JSON" | jq -r '.status')"
+              RUN_CONCLUSION="$(printf '%s' "$RUN_JSON" | jq -r '.conclusion // empty')"
+              RUN_ID="$(printf '%s' "$RUN_JSON" | jq -r '.id')"
+              RUN_URL="$(printf '%s' "$RUN_JSON" | jq -r '.html_url')"
+              if [ "$RUN_STATUS" = "completed" ]; then
+                if [ "$RUN_CONCLUSION" = "success" ]; then
+                  echo "Pages deployment SUCCESS: run #$RUN_ID"
+                  exit 0
+                fi
+                echo "Pages deployment FAILED: run #$RUN_ID ($RUN_CONCLUSION)"
+                echo "$RUN_URL"
+                exit 1
+              fi
+            fi
+            sleep 5
+          done
+          echo "Pages deployment timed out while waiting for completion"
+          exit 1
       - name: Finalize diagnostic log
         if: always()
         run: |
@@ -97,6 +181,7 @@ jobs:
           echo "Scrape: ${{ steps.scrape.outcome }}" >> market-update.log
           echo "Validate: ${{ steps.validate.outcome }}" >> market-update.log
           echo "Save: ${{ steps.save.outcome }}" >> market-update.log
+          echo "Cloudflare D1 sync: ${{ steps.d1.outcome }}" >> market-update.log
           echo "Pages deploy: ${{ steps.deployment.outcome }}" >> market-update.log
       - name: Send detailed Discord notification
         id: discord
@@ -105,8 +190,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           STEP_SCRAPE: ${{ steps.scrape.outcome }}
           STEP_SAVE: ${{ steps.save.outcome }}
-          STEP_CONFIGURE_PAGES: ${{ steps.configure_pages.outcome }}
-          STEP_UPLOAD_PAGES: ${{ steps.upload_pages.outcome }}
+          STEP_D1: ${{ steps.d1.outcome }}
           STEP_DEPLOYMENT: ${{ steps.deployment.outcome }}
         run: |
           set -o pipefail
@@ -119,5 +203,5 @@ jobs:
           path: market-update.log
           retention-days: 30
       - name: Fail workflow if core processing failed
-        if: always() && (steps.install.outcome != 'success' || steps.selftest.outcome != 'success' || steps.scrape.outcome != 'success' || steps.validate.outcome != 'success' || steps.save.outcome != 'success' || steps.discord.outcome != 'success')
+        if: always() && (steps.install.outcome != 'success' || steps.selftest.outcome != 'success' || steps.scrape.outcome != 'success' || steps.validate.outcome != 'success' || steps.save.outcome != 'success' || steps.d1.outcome != 'success' || steps.deployment.outcome != 'success' || steps.discord.outcome != 'success')
         run: exit 1

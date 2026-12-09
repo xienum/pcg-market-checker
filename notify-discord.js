@@ -18,9 +18,8 @@ export function buildDiscordMessage(data, env = process.env) {
 
   const stages = [
     ['価格取得', env.STEP_SCRAPE],
-    ['data.json保存', env.STEP_SAVE],
-    ['Pages設定', env.STEP_CONFIGURE_PAGES],
-    ['Pagesアップロード', env.STEP_UPLOAD_PAGES],
+    ['GitHub保存', env.STEP_SAVE],
+    ['Cloudflare D1保存', env.STEP_D1],
     ['Pages公開', env.STEP_DEPLOYMENT],
   ];
   const badStages = stages.filter(([,v]) => v && !['success','skipped'].includes(v));
