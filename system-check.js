@@ -13,7 +13,7 @@ const base={
 };
 const env={GITHUB_RUN_ID:'999',STEP_SCRAPE:'success',STEP_SAVE:'success',STEP_D1:'success',STEP_DEPLOYMENT:'success'};
 let n=0;
-function check(name,fn){fn(); n++; console.log(`CHECK ${n}/10 PASS: ${name}`);}
+function check(name,fn){fn(); n++; console.log(`CHECK ${n}/12 PASS: ${name}`);}
 const msg=buildDiscordMessage(base,env);
 check('message is non-empty',()=>assert.ok(msg.trim().length>0));
 check('success header is present',()=>assert.match(msg,/SUCCESS/));
