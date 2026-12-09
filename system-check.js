@@ -34,7 +34,7 @@ const failed=structuredClone(base);
 failed.status={checkedAt:'2026-09-25T00:00:00.000Z',successCount:1,totalCount:2,ok:false,failures:[{productId:'2',message:'HTTP 403'}]};
 const fmsg=buildDiscordMessage(failed,{...env,STEP_SCRAPE:'failure',STEP_D1_SAVE:'failure'});
 check('error header is present on failure',()=>assert.match(fmsg,/ERROR/));
-check('failed product is identified',()=>assert.match(fmsg,/Beta \(2\): HTTP 403/));
+check('failed product is identified',()=>assert.ok(fmsg.includes('Beta (2): HTTP 403')));
 check('failed scrape stage is identified',()=>assert.match(fmsg,/価格取得: FAILURE/));
 check('failed D1 stage is identified',()=>assert.match(fmsg,/D1データ保存: FAILURE/));
 check('message stays under Discord limit',()=>assert.ok(fmsg.length<=1900));
