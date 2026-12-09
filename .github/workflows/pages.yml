@@ -1,47 +1,87 @@
 name: Deploy GitHub Pages
-
 on:
   push:
-    branches: ["main"]
+    branches: [main]
     paths:
       - 'index.html'
       - 'app.js'
       - 'style.css'
-      - 'data.json'
+      - 'auth.js'
       - 'admin/**'
       - 'assets/**'
   workflow_dispatch:
-
 permissions:
   contents: read
   pages: write
   id-token: write
-
 concurrency:
-  group: "pages"
+  group: pages
   cancel-in-progress: true
-
 jobs:
   deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
+      - name: Build public site without private data
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+          rsync -a \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='.gitignore' \
+            --exclude='data.json' \
+            --exclude='node_modules/' \
+            --exclude='worker/' \
+            --exclude='auth-worker/' \
+            --exclude='cloudflare-scheduler/' \
+            --exclude='server.js' \
+            --exclude='update-prices.js' \
+            --exclude='system-check.js' \
+            --exclude='notify-discord.js' \
+            --exclude='worker-regression-check.js' \
+            --exclude='auth-worker-regression-check.js' \
+            --exclude='package.json' \
+            --exclude='package-lock.json' \
+            --exclude='AUTH_SETUP.md' \
+            --exclude='README.txt' \
+            --exclude='daily-price.yml' \
+            --exclude='market-update.log' \
+            --exclude='dist/' \
+            ./ dist/
+          test ! -e dist/data.json
+          test -f dist/auth.js
+          echo "Public artifact excludes private market data"
       - name: Configure Pages
         uses: actions/configure-pages@v5
-
-      - name: Upload site
+      - name: Upload Pages site
         uses: actions/upload-pages-artifact@v3
         with:
-          path: '.'
-
+          path: dist
       - name: Wait for Pages artifact availability
         run: sleep 10
-
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+      - name: Notify Discord about Pages deployment
+        if: always()
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DEPLOYMENT_STATUS: ${{ steps.deployment.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node --input-type=module -e '
+            const content = process.env.DEPLOYMENT_STATUS === "success"
+              ? "🟢 PCG Market Checker | GitHub Pages公開 SUCCESS\n"+process.env.RUN_URL
+              : "🔴 PCG Market Checker | GitHub Pages公開 FAILURE\n"+process.env.RUN_URL;
+            const r = await fetch(process.env.DISCORD_WEBHOOK_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({content})});
+            if(!r.ok) throw new Error("Discord HTTP "+r.status);
+            console.log("Pages Discord notification delivered: HTTP "+r.status);
+          '

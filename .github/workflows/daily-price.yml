@@ -5,7 +5,6 @@ on:
     paths:
       - '.github/workflows/daily-price.yml'
       - 'update-prices.js'
-      - 'data.json'
       - 'notify-discord.js'
       - 'system-check.js'
       - 'package.json'
@@ -20,8 +19,7 @@ on:
         default: manual
         type: string
 permissions:
-  contents: write
-  actions: write
+  contents: read
 concurrency:
   group: market-price-update
   cancel-in-progress: false
@@ -36,17 +34,62 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Start diagnostic log
+      - name: Start diagnostic log and safe fallback data
         run: |
           echo "PCG Market Checker diagnostic log" > market-update.log
           echo "JST: $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M:%S')" >> market-update.log
           echo "Run: $GITHUB_RUN_ID / Attempt: $GITHUB_RUN_ATTEMPT" >> market-update.log
           echo "Source: ${{ inputs.source || github.event_name }}" >> market-update.log
+          node --input-type=module -e 'import fs from "node:fs";fs.writeFileSync("data.json",JSON.stringify({products:[],history:[],status:{checkedAt:new Date().toISOString(),successCount:0,totalCount:0,ok:false,failures:[{productId:"SYSTEM",message:"D1 data has not loaded"}]}}))'
       - name: Install dependencies
         id: install
         run: |
           set -o pipefail
           npm install --no-audit --no-fund 2>&1 | tee -a market-update.log
+      - name: Verify authentication API and block anonymous access
+        id: auth_check
+        env:
+          PCG_API_URL: ${{ secrets.PCG_API_URL }}
+        run: |
+          set -euo pipefail
+          : "${PCG_API_URL:?PCG_API_URL secret is missing}"
+          API_URL="${PCG_API_URL%/}"
+          health="$(curl --silent --show-error --fail-with-body --max-time 30 "${API_URL}/health")"
+          printf '%s' "$health" | node --input-type=module -e '
+            let s="";
+            process.stdin.on("data",c=>s+=c);
+            process.stdin.on("end",()=>{
+              const j=JSON.parse(s);
+              if(j.ok!==true||j.service!=="pcg-auth-api"){console.error("pcg-auth-api health check failed");process.exit(1)}
+              console.log("pcg-auth-api health PASS");
+            });
+          '
+          session_code="$(curl --silent --show-error --output /tmp/pcg-session-check.json --write-out '%{http_code}' --max-time 30 -H "Authorization: Bearer pcg-invalid-smoke-token" "${API_URL}/auth/session")"
+          if [ "$session_code" != "401" ]; then echo "Session guard expected HTTP 401, got $session_code"; cat /tmp/pcg-session-check.json; exit 1; fi
+          data_code="$(curl --silent --show-error --output /tmp/pcg-data-check.json --write-out '%{http_code}' --max-time 30 "${API_URL}/api/data")"
+          if [ "$data_code" != "401" ]; then echo "Unauthenticated data API expected HTTP 401, got $data_code"; cat /tmp/pcg-data-check.json; exit 1; fi
+          otp_code="$(curl --silent --show-error --output /tmp/pcg-otp-check.json --write-out '%{http_code}' --max-time 30 -X POST -H "Content-Type: application/json" --data '{"id":"__pcg_ci_invalid_id__"}' "${API_URL}/auth/request-code")"
+          if [ "$otp_code" != "403" ]; then echo "Unknown-ID OTP request expected HTTP 403, got $otp_code"; cat /tmp/pcg-otp-check.json; exit 1; fi
+          echo "Auth smoke test PASS: session guard 401 / data guard 401 / unknown ID blocked 403" | tee -a market-update.log
+      - name: Load private market data from Cloudflare D1
+        id: d1_load
+        env:
+          PCG_API_URL: ${{ secrets.PCG_API_URL }}
+          PCG_INGEST_TOKEN: ${{ secrets.PCG_INGEST_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${PCG_API_URL:?PCG_API_URL secret is missing}"
+          : "${PCG_INGEST_TOKEN:?PCG_INGEST_TOKEN secret is missing}"
+          API_URL="${PCG_API_URL%/}"
+          curl --silent --show-error --fail-with-body --max-time 45 \
+            -H "Authorization: Bearer ${PCG_INGEST_TOKEN}" \
+            "${API_URL}/internal/data" --output data.json
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const d=JSON.parse(fs.readFileSync("data.json","utf8"));
+            if(!Array.isArray(d.products)||d.products.length===0||!Array.isArray(d.history)||!d.status)throw Error("Invalid D1 payload");
+            console.log("D1 read PASS: "+d.products.length+" products / "+d.history.length+" history rows");
+          ' 2>&1 | tee -a market-update.log
       - name: Run 12-point system check
         id: selftest
         run: |
@@ -66,53 +109,34 @@ jobs:
           set -euo pipefail
           node --input-type=module -e '
             import fs from "node:fs";
-            const d = JSON.parse(fs.readFileSync("data.json", "utf8"));
-            if (!Array.isArray(d.products) || d.products.length === 0) throw Error("products missing");
-            if (!Array.isArray(d.history)) throw Error("history missing");
-            if (!d.status || d.status.ok !== true) throw Error("price scrape status is not ok");
-            if (d.status.successCount !== d.products.length || d.status.totalCount !== d.products.length) throw Error("product success count mismatch");
-            if (!Array.isArray(d.status.failures) || d.status.failures.length !== 0) throw Error("price scrape failures exist");
-            if (!Number.isFinite(Date.parse(d.status.checkedAt))) throw Error("checkedAt invalid");
-            const ids = new Set(d.products.map(p => String(p.id)));
-            if (ids.size !== d.products.length) throw Error("duplicate product id");
-            const seen = new Set();
-            for (const h of d.history) {
-              const key = String(h.productId) + "|" + h.date;
-              if (!ids.has(String(h.productId))) throw Error("unknown product in history: " + key);
-              if (!/^\d{4}-\d{2}-\d{2}$/.test(h.date)) throw Error("invalid date: " + key);
-              if (seen.has(key)) throw Error("duplicate history row: " + key);
+            const d=JSON.parse(fs.readFileSync("data.json","utf8"));
+            if(!Array.isArray(d.products)||d.products.length===0)throw Error("products missing");
+            if(!Array.isArray(d.history))throw Error("history missing");
+            if(!d.status||d.status.ok!==true)throw Error("price scrape status is not ok");
+            if(d.status.successCount!==d.products.length||d.status.totalCount!==d.products.length)throw Error("product success count mismatch");
+            if(!Array.isArray(d.status.failures)||d.status.failures.length!==0)throw Error("price scrape failures exist");
+            if(!Number.isFinite(Date.parse(d.status.checkedAt)))throw Error("checkedAt invalid");
+            const ids=new Set(d.products.map(p=>String(p.id)));
+            if(ids.size!==d.products.length)throw Error("duplicate product id");
+            const seen=new Set();
+            for(const h of d.history){
+              const key=String(h.productId)+"|"+h.date;
+              if(!ids.has(String(h.productId)))throw Error("unknown product in history: "+key);
+              if(!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(h.date))throw Error("invalid date: "+key);
+              if(seen.has(key))throw Error("duplicate history row: "+key);
               seen.add(key);
-              if (!Number.isFinite(h.price) || h.price <= 0) throw Error("invalid price: " + key);
+              if(!Number.isFinite(h.price)||h.price<=0)throw Error("invalid price: "+key);
             }
-            console.log("data.json validation PASS: " + d.products.length + " products, " + d.history.length + " history rows");
+            console.log("data.json validation PASS: "+d.products.length+" products, "+d.history.length+" history rows");
           ' 2>&1 | tee -a market-update.log
-      - name: Save updated prices
-        id: save
-        if: steps.scrape.outcome == 'success' && steps.validate.outcome == 'success'
-        run: |
-          exec > >(tee -a market-update.log) 2>&1
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data.json
-          if git diff --cached --quiet; then echo "No data changes to commit"; exit 0; fi
-          git commit -m "Update market prices $(TZ=Asia/Tokyo date +%F)"
-          for attempt in 1 2 3; do
-            git fetch origin main
-            if git rebase origin/main && git push origin HEAD:main; then echo "Push succeeded"; exit 0; fi
-            git rebase --abort 2>/dev/null || true
-            sleep $((attempt * 3))
-          done
-          exit 1
-      - name: Sync data to Cloudflare D1
-        id: d1
-        if: always() && steps.scrape.outcome == 'success' && steps.validate.outcome == 'success' && steps.save.outcome == 'success'
+      - name: Save updated private data to Cloudflare D1
+        id: d1_save
+        if: always() && steps.auth_check.outcome == 'success' && steps.d1_load.outcome == 'success' && steps.scrape.outcome == 'success' && steps.validate.outcome == 'success'
         env:
           PCG_API_URL: ${{ secrets.PCG_API_URL }}
           PCG_INGEST_TOKEN: ${{ secrets.PCG_INGEST_TOKEN }}
         run: |
           set -euo pipefail
-          : "${PCG_API_URL:?PCG_API_URL secret is missing}"
-          : "${PCG_INGEST_TOKEN:?PCG_INGEST_TOKEN secret is missing}"
           API_URL="${PCG_API_URL%/}"
           for attempt in 1 2 3; do
             if response="$(curl --silent --show-error --fail-with-body --max-time 45 \
@@ -120,80 +144,43 @@ jobs:
               -H "Authorization: Bearer ${PCG_INGEST_TOKEN}" \
               -H "Content-Type: application/json" \
               --data-binary @data.json)"; then
-              if printf '%s' "$response" | node -e '
-                let s = "";
-                process.stdin.on("data", c => s += c);
-                process.stdin.on("end", () => {
-                  try {
-                    const result = JSON.parse(s);
-                    if (result.ok !== true) throw Error("API response did not contain ok=true");
-                    console.log("Cloudflare D1 sync confirmed");
-                  } catch (error) {
-                    console.error("Cloudflare D1 sync rejected: " + error.message);
-                    process.exit(1);
-                  }
+              if printf '%s' "$response" | node --input-type=module -e '
+                let s="";
+                process.stdin.on("data",c=>s+=c);
+                process.stdin.on("end",()=>{
+                  try{
+                    const r=JSON.parse(s);
+                    if(r.ok!==true)throw Error("API response did not contain ok=true");
+                    console.log("Cloudflare D1 write confirmed: "+(r.products??"?")+" products / "+(r.history??"?")+" history rows");
+                  }catch(e){console.error("D1 write rejected: "+e.message);process.exit(1)}
                 });
-              '; then
-                exit 0
-              fi
+              '; then exit 0; fi
             else
-              echo "Cloudflare D1 POST attempt $attempt failed"
+              echo "D1 POST attempt $attempt failed"
             fi
             if [ "$attempt" -lt 3 ]; then sleep $((attempt * 3)); fi
           done
-          echo "Cloudflare D1 sync failed after 3 attempts"
-          exit 1
-      - name: Trigger and verify GitHub Pages deployment
-        id: deployment
-        if: always() && steps.scrape.outcome == 'success' && steps.validate.outcome == 'success' && steps.save.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          HEAD_SHA="$(git rev-parse HEAD)"
-          STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          gh api --method POST repos/xienum/pcg-market-checker/actions/workflows/pages.yml/dispatches -f ref=main
-          echo "Pages deployment dispatch accepted"
-          for attempt in $(seq 1 90); do
-            RUN_JSON="$(gh api "repos/xienum/pcg-market-checker/actions/workflows/pages.yml/runs?branch=main&event=workflow_dispatch&per_page=20" | jq -c --arg sha "$HEAD_SHA" --arg since "$STARTED_AT" '[.workflow_runs[] | select(.head_sha == $sha and .created_at >= $since)] | sort_by(.created_at) | last // empty')"
-            if [ -n "$RUN_JSON" ] && [ "$RUN_JSON" != "null" ]; then
-              RUN_STATUS="$(printf '%s' "$RUN_JSON" | jq -r '.status')"
-              RUN_CONCLUSION="$(printf '%s' "$RUN_JSON" | jq -r '.conclusion // empty')"
-              RUN_ID="$(printf '%s' "$RUN_JSON" | jq -r '.id')"
-              RUN_URL="$(printf '%s' "$RUN_JSON" | jq -r '.html_url')"
-              if [ "$RUN_STATUS" = "completed" ]; then
-                if [ "$RUN_CONCLUSION" = "success" ]; then
-                  echo "Pages deployment SUCCESS: run #$RUN_ID"
-                  exit 0
-                fi
-                echo "Pages deployment FAILED: run #$RUN_ID ($RUN_CONCLUSION)"
-                echo "$RUN_URL"
-                exit 1
-              fi
-            fi
-            sleep 5
-          done
-          echo "Pages deployment timed out while waiting for completion"
+          echo "D1 write failed after 3 attempts"
           exit 1
       - name: Finalize diagnostic log
         if: always()
         run: |
           echo "Install: ${{ steps.install.outcome }}" >> market-update.log
+          echo "Auth API check: ${{ steps.auth_check.outcome }}" >> market-update.log
+          echo "D1 load: ${{ steps.d1_load.outcome }}" >> market-update.log
           echo "Self-test: ${{ steps.selftest.outcome }}" >> market-update.log
           echo "Scrape: ${{ steps.scrape.outcome }}" >> market-update.log
           echo "Validate: ${{ steps.validate.outcome }}" >> market-update.log
-          echo "Save: ${{ steps.save.outcome }}" >> market-update.log
-          echo "Cloudflare D1 sync: ${{ steps.d1.outcome }}" >> market-update.log
-          echo "Pages deploy: ${{ steps.deployment.outcome }}" >> market-update.log
+          echo "D1 save: ${{ steps.d1_save.outcome }}" >> market-update.log
       - name: Send detailed Discord notification
         id: discord
         if: always()
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          STEP_D1_LOAD: ${{ steps.d1_load.outcome }}
+          STEP_AUTH_CHECK: ${{ steps.auth_check.outcome }}
           STEP_SCRAPE: ${{ steps.scrape.outcome }}
-          STEP_SAVE: ${{ steps.save.outcome }}
-          STEP_D1: ${{ steps.d1.outcome }}
-          STEP_DEPLOYMENT: ${{ steps.deployment.outcome }}
+          STEP_D1_SAVE: ${{ steps.d1_save.outcome }}
         run: |
           set -o pipefail
           node notify-discord.js 2>&1 | tee -a market-update.log
@@ -205,5 +192,5 @@ jobs:
           path: market-update.log
           retention-days: 30
       - name: Fail workflow if core processing failed
-        if: always() && (steps.install.outcome != 'success' || steps.selftest.outcome != 'success' || steps.scrape.outcome != 'success' || steps.validate.outcome != 'success' || steps.save.outcome != 'success' || steps.d1.outcome != 'success' || steps.deployment.outcome != 'success' || steps.discord.outcome != 'success')
+        if: always() && (steps.install.outcome != 'success' || steps.auth_check.outcome != 'success' || steps.d1_load.outcome != 'success' || steps.selftest.outcome != 'success' || steps.scrape.outcome != 'success' || steps.validate.outcome != 'success' || steps.d1_save.outcome != 'success' || steps.discord.outcome != 'success')
         run: exit 1

@@ -17,10 +17,10 @@ export function buildDiscordMessage(data, env = process.env) {
   const failureMap = new Map(failures.map(f => [String(f.productId), f.message || 'Unknown error']));
 
   const stages = [
+    ['D1データ読込', env.STEP_D1_LOAD],
+    ['認証API保護', env.STEP_AUTH_CHECK],
     ['価格取得', env.STEP_SCRAPE],
-    ['GitHub保存', env.STEP_SAVE],
-    ['Cloudflare D1保存', env.STEP_D1],
-    ['Pages公開', env.STEP_DEPLOYMENT],
+    ['D1データ保存', env.STEP_D1_SAVE],
   ];
   const badStages = stages.filter(([,v]) => v && !['success','skipped'].includes(v));
   const ok = data?.status?.ok === true && failures.length === 0 && badStages.length === 0;

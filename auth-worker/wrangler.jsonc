@@ -1,0 +1,9 @@
+{
+ "$schema":"node_modules/wrangler/config-schema.json",
+ "name":"pcg-auth-api",
+ "main":"src/index.js",
+ "compatibility_date":"2026-12-08",
+ "workers_dev":true,
+ "observability":{"enabled":true},
+ "d1_databases":[{"binding":"DB","database_name":"pcg-market-auth","database_id":"83656911-9eeb-4519-b59a-ffe6ecc782a7","migrations_dir":"migrations"}]
+}
