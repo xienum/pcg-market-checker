@@ -5,7 +5,7 @@ const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join(
 const unhex=s=>new Uint8Array((s.match(/.{2}/g)||[]).map(x=>parseInt(x,16)));
 const hash=async x=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(x)));
 const randomHex=(n=32)=>{const b=new Uint8Array(n);crypto.getRandomValues(b);return hex(b)};
-const bearer=r=>(r.headers.get('Authorization')||'').replace(/^Bearer\\s+/i,'').trim();
+const bearer=r=>(r.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'').trim();
 const now=()=>Math.floor(Date.now()/1000);
 const ipOf=r=>r.headers.get('CF-Connecting-IP')||'';
 const ipHash=async(ip,e)=>hash(ip+':'+e.IP_HASH_PEPPER);
