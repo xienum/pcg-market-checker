@@ -90,7 +90,7 @@ jobs:
             if(!Array.isArray(d.products)||d.products.length===0||!Array.isArray(d.history)||!d.status)throw Error("Invalid D1 payload");
             console.log("D1 read PASS: "+d.products.length+" products / "+d.history.length+" history rows");
           ' 2>&1 | tee -a market-update.log
-      - name: Run 12-point system check
+      - name: Run 14-point system check
         id: selftest
         run: |
           set -o pipefail
