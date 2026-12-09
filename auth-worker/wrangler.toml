@@ -7,3 +7,6 @@ workers_dev = true
 binding = "DB"
 database_name = "pcg-market-auth"
 database_id = "83656911-9eeb-4519-b59a-ffe6ecc782a7"
+
+[vars]
+DISCORD_CHANNEL_ID = "1579880870066659408"
