@@ -2802,7 +2802,7 @@
     {
       "productId": "687430",
       "date": "2026-12-09",
-      "price": 15949
+      "price": 15948
     },
     {
       "productId": "762693",
@@ -2817,26 +2817,26 @@
     {
       "productId": "846048",
       "date": "2026-12-09",
-      "price": 7450
+      "price": 7300
     },
     {
       "productId": "881421",
       "date": "2026-12-09",
-      "price": 19250
+      "price": 19249
     },
     {
       "productId": "881423",
       "date": "2026-12-09",
-      "price": 12350
+      "price": 12299
     },
     {
       "productId": "881424",
       "date": "2026-12-09",
-      "price": 48500
+      "price": 49000
     }
   ],
   "status": {
-    "checkedAt": "2026-12-08T20:18:53.706Z",
+    "checkedAt": "2026-12-09T02:19:24.213Z",
     "successCount": 7,
     "totalCount": 7,
     "ok": true,
