@@ -29,10 +29,12 @@ async function interaction(req,e,body){
  const row=await e.DB.prepare('SELECT user_id,action,expires_at,used_at FROM otp_requests WHERE request_id=?').bind(requestId).first();
  if(!row||row.used_at||row.expires_at<=Math.floor(Date.now()/1000))return J({type:4,data:{content:'申込の有効期限が切れています。サイトからもう一度申請してください。',flags:64}});
  if(discordId!==row.user_id)return J({type:4,data:{content:'この申込は別のDiscordアカウントに紐付いています。本人のアカウントで操作してください。',flags:64}});
- const now=Math.floor(Date.now()/1000),code='n'+randomHex(32)+'n';
+ const now=Math.floor(Date.now()/1000);
+ const claimed=await e.DB.prepare('UPDATE otp_requests SET used_at=? WHERE request_id=? AND used_at IS NULL AND expires_at>?').bind(now,requestId,now).run();
+ if(!claimed.meta?.changes)return J({type:4,data:{content:'この申込はすでに使用されています。サイトから再申請してください。',flags:64}});
+ const code='n'+randomHex(32)+'n';
  await e.DB.prepare('DELETE FROM otp_codes WHERE user_id=?').bind(row.user_id).run();
  await e.DB.prepare('INSERT INTO otp_codes(user_id,code_hash,expires_at,created_at,attempts) VALUES(?,?,?,?,0)').bind(row.user_id,await hash(row.user_id+':'+code+':'+e.OTP_PEPPER),now+300,now).run();
- await e.DB.prepare('UPDATE otp_requests SET used_at=? WHERE request_id=?').bind(now,requestId).run();
  return J({type:4,data:{content:'✅ **認証コードを発行しました**\\n\\n'+code+'\\n\\n**有効期限：5分／1回限り**\\nこのコードをサイトの認証画面に入力してください。表示を閉じると再表示できません。',flags:64}});
 }
 async function route(r,e){
