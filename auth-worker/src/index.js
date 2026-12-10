@@ -5,13 +5,13 @@ const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join(
 const unhex=s=>new Uint8Array((s.match(/.{2}/g)||[]).map(x=>parseInt(x,16)));
 const hash=async x=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(x)));
 const randomHex=n=>{const b=new Uint8Array(n);crypto.getRandomValues(b);return hex(b)};
-const bearer=r=>(r.headers.get('Authorization')||'').replace(/^Bearer\\s+/i,'').trim();
-const allowed=(e,id)=>(e.ALLOWED_IDS||'').split(/[\\s,;]+/).includes(id);
+const bearer=r=>(r.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'').trim();
+const allowed=(e,id)=>(e.ALLOWED_IDS||'').split(/[\s,;]+/).includes(id);
 async function auth(r,e){const t=bearer(r);return t?e.DB.prepare('SELECT user_id FROM sessions WHERE token_hash=? AND expires_at>?').bind(await hash(t),Math.floor(Date.now()/1000)).first():null}
 async function discordMessage(e,id,requestId,action){
  if(!e.DISCORD_BOT_TOKEN||!e.DISCORD_CHANNEL_ID)throw Error('Discord Bot設定が不足しています');
  const label=action==='reissue'?'認証コードを再発行':'認証コードを発行';
- const res=await fetch('https://discord.com/api/v10/channels/'+e.DISCORD_CHANNEL_ID+'/messages',{method:'POST',headers:{Authorization:'Bot '+e.DISCORD_BOT_TOKEN,'Content-Type':'application/json'},body:JSON.stringify({content:'🔐 **PCG Market Checker 認証コード '+(action==='reissue'?'再発行':'発行')+'申込**\\n利用者ID: '+id+'\\n本人確認後、下のボタンを押すと本人にだけ認証コードが表示されます。',components:[{type:1,components:[{type:2,style:1,label,custom_id:'pcg_issue:'+requestId}]}],allowed_mentions:{parse:[]}})});
+ const res=await fetch('https://discord.com/api/v10/channels/'+e.DISCORD_CHANNEL_ID+'/messages',{method:'POST',headers:{Authorization:'Bot '+e.DISCORD_BOT_TOKEN,'Content-Type':'application/json'},body:JSON.stringify({content:'🔐 **PCG Market Checker 認証コード '+(action==='reissue'?'再発行':'発行')+'申込**\n利用者ID: '+id+'\n本人確認後、下のボタンを押すと本人にだけ認証コードが表示されます。',components:[{type:1,components:[{type:2,style:1,label,custom_id:'pcg_issue:'+requestId}]}],allowed_mentions:{parse:[]}})});
  if(!res.ok)throw Error('Discord API '+res.status);
 }
 async function verifyDiscord(req,body,e){
@@ -35,7 +35,7 @@ async function interaction(req,e,body){
  const code='n'+randomHex(32)+'n';
  await e.DB.prepare('DELETE FROM otp_codes WHERE user_id=?').bind(row.user_id).run();
  await e.DB.prepare('INSERT INTO otp_codes(user_id,code_hash,expires_at,created_at,attempts) VALUES(?,?,?,?,0)').bind(row.user_id,await hash(row.user_id+':'+code+':'+e.OTP_PEPPER),now+300,now).run();
- return J({type:4,data:{content:'✅ **認証コードを発行しました**\\n\\n'+code+'\\n\\n**有効期限：5分／1回限り**\\nこのコードをサイトの認証画面に入力してください。表示を閉じると再表示できません。',flags:64}});
+ return J({type:4,data:{content:'✅ **認証コードを発行しました**\n\n'+code+'\n\n**有効期限：5分／1回限り**\nこのコードをサイトの認証画面に入力してください。表示を閉じると再表示できません。',flags:64}});
 }
 async function route(r,e){
  if(r.method==='OPTIONS')return new Response(null,{status:204,headers:H});
