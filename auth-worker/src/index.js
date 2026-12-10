@@ -60,7 +60,8 @@ async function route(r,e){
   if(row.used_at)return J({ok:false,error:'このコードは使用済みです。'},401);
   if(row.expires_at<=now||row.attempts>=5){await e.DB.prepare('DELETE FROM otp_codes WHERE user_id=?').bind(id).run();return J({ok:false,error:'期限切れまたは試行回数超過です。再発行してください。'},401)}
   if(await hash(id+':'+code+':'+e.OTP_PEPPER)!==row.code_hash){await e.DB.prepare('UPDATE otp_codes SET attempts=attempts+1 WHERE user_id=?').bind(id).run();return J({ok:false,error:'認証コードが違います。'},401)}
-  await e.DB.prepare('UPDATE otp_codes SET used_at=? WHERE user_id=?').bind(now,id).run();
+  const consumed=await e.DB.prepare('UPDATE otp_codes SET used_at=? WHERE user_id=? AND used_at IS NULL AND expires_at>? AND attempts<5').bind(now,id,now).run();
+  if(!consumed.meta?.changes)return J({ok:false,error:'認証コードは使用済みか期限切れです。'},401);
   const bytes=new Uint8Array(32);crypto.getRandomValues(bytes);const t=hex(bytes);
   await e.DB.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').bind(await hash(t),id,now+43200,now).run();
   return J({ok:true,token:t,expiresIn:43200});
